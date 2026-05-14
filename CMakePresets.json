@@ -1,0 +1,31 @@
+﻿{
+    "configurePresets":  [
+                             {
+                                 "cacheVariables":  {
+                                                        "CMAKE_C_COMPILER":  "clang",
+                                                        "CMAKE_BUILD_TYPE":  "Debug",
+                                                        "CMAKE_CXX_COMPILER":  "clang++"
+                                                    },
+                                 "name":  "debug",
+                                 "generator":  "Ninja",
+                                 "displayName":  "Debug",
+                                 "binaryDir":  "${sourceDir}/out/build/debug"
+                             },
+                             {
+                                 "cacheVariables":  {
+                                                        "CMAKE_C_COMPILER":  "clang",
+                                                        "CMAKE_BUILD_TYPE":  "Release",
+                                                        "CMAKE_CXX_COMPILER":  "clang++"
+                                                    },
+                                 "name":  "release",
+                                 "generator":  "Ninja",
+                                 "displayName":  "Release",
+                                 "binaryDir":  "${sourceDir}/out/build/release"
+                             }
+                         ],
+    "version":  6,
+    "cmakeMinimumRequired":  {
+                                 "major":  3,
+                                 "minor":  21
+                             }
+}

@@ -48,33 +48,27 @@ function Write-Header    { Write-Status @args -Level HEADER }
 
 #endregion
 
-#region ---- WSL invocation ----
+#region ---- Process execution with UTF-8 encoding ----
 
-function Invoke-WslBash {
+function Execute-Process {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Distro,
+        [string]$FileName,
         [Parameter(Mandatory)]
-        [string]$Command,
+        [string]$Arguments,
         [int]$TimeoutSeconds = 120
     )
 
-    # Base64-encode to bypass all quoting issues
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
-
-    # Bash: decode -> write temp script -> execute -> capture exit -> clean up
-    $bashCmd = "echo $encoded | base64 -d > /tmp/_dd.sh && chmod +x /tmp/_dd.sh && /tmp/_dd.sh; ec=`$?; rm -f /tmp/_dd.sh; exit `$ec"
-
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = 'wsl.exe'
-    $psi.Arguments = "-d `"$Distro`" -- bash -c `"$bashCmd`""
+    $psi.FileName = $FileName
+    $psi.Arguments = $Arguments
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
-    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
-    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
 
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
@@ -82,7 +76,6 @@ function Invoke-WslBash {
     try {
         $null = $p.Start()
 
-        # Read both streams concurrently to avoid deadlock
         $stdoutTask = $p.StandardOutput.ReadToEndAsync()
         $stderrTask = $p.StandardError.ReadToEndAsync()
 
@@ -92,7 +85,7 @@ function Invoke-WslBash {
             $exitCode = $p.ExitCode
         } else {
             $p.Kill()
-            throw "WSL command timed out after ${TimeoutSeconds}s"
+            return @{ ExitCode = -1; Stdout = ''; Stderr = "Process timed out after ${TimeoutSeconds}s" }
         }
     } catch {
         return @{ ExitCode = -1; Stdout = ''; Stderr = "Error: $_" }
@@ -109,12 +102,75 @@ function Invoke-WslBash {
 
 #endregion
 
+#region ---- WSL invocation ----
+
+function Invoke-WslBash {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Distro,
+        [Parameter(Mandatory)]
+        [string]$Command,
+        [int]$TimeoutSeconds = 120
+    )
+
+    # Write script to a Windows temp file, then execute inside WSL via /mnt/
+    # This completely avoids all cmdline quoting issues
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
+    $tmpFile = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($tmpFile, $encoded)
+
+        # Convert C:\path\to\file -> /mnt/c/path/to/file (WSL path)
+        $driveLetter = $tmpFile.Substring(0, 1).ToLower()
+        $wslPath = "/mnt/$driveLetter" + ($tmpFile.Substring(2) -replace '\\', '/')
+
+        $result = Execute-Process -FileName 'cmd.exe' -Arguments "/c wsl.exe -d $Distro -- bash -c `"base64 -d $wslPath | bash`" 2>&1" -TimeoutSeconds $TimeoutSeconds
+        return $result
+    } catch {
+        return @{ ExitCode = -1; Stdout = ''; Stderr = "Error: $_" }
+    } finally {
+        if (Test-Path $tmpFile) { Remove-Item $tmpFile -Force }
+    }
+}
+
+function Invoke-WslCommand {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Distro,
+        [Parameter(Mandatory)]
+        [string]$Command,
+        [int]$TimeoutSeconds = 120
+    )
+
+    # For simple commands (no pipes/redirects), use direct bash -c
+    $result = Execute-Process -FileName 'cmd.exe' -Arguments "/c wsl.exe -d $Distro -- bash -c `"$Command`" 2>&1" -TimeoutSeconds $TimeoutSeconds
+    return $result
+}
+
+#endregion
+
 #region ---- Windows-side checks ----
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($id)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-WslVersionClean {
+    $result = Execute-Process -FileName 'wsl.exe' -Arguments '--version' -TimeoutSeconds 15
+    $output = $result.Stdout
+    # Strip null bytes from UTF-16 corruption, keep first line
+    $output = $output -replace '\0', ''
+    return ($output -split "`n")[0].Trim()
+}
+
+function Get-WslDistroListClean {
+    $result = Execute-Process -FileName 'wsl.exe' -Arguments '-l -v' -TimeoutSeconds 15
+    $output = $result.Stdout
+    return ($output -replace '\0', '').Trim()
 }
 
 function Get-WindowsChecks {
@@ -135,29 +191,26 @@ function Get-WindowsChecks {
     $result.WslExists = $null -ne $wslCmd
 
     if ($result.WslExists) {
-        # wsl --version
-        $wslVer = & wsl.exe --version 2>&1 | Out-String
-        $result.WslVersion = $wslVer.Trim()
-
-        # wsl -l -v
-        $wslList = & wsl.exe -l -v 2>&1 | Out-String
-        $result.WslDistroList = $wslList.Trim()
+        $result.WslVersion = Get-WslVersionClean
+        $result.WslDistroList = Get-WslDistroListClean
     } else {
         $result.WslVersion = $null
         $result.WslDistroList = $null
     }
 
     # Git (Windows)
-    $gitVer = & git --version 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) {
+    $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
+    if ($gitCmd) {
+        $gitVer = & git --version 2>&1 | Out-String
         $result.Git = @{ Exists = $true; Version = $gitVer.Trim() }
     } else {
         $result.Git = @{ Exists = $false; Version = $null }
     }
 
     # CMake (Windows)
-    $cmakeVer = & cmake --version 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) {
+    $cmakeCmd = Get-Command 'cmake' -ErrorAction SilentlyContinue
+    if ($cmakeCmd) {
+        $cmakeVer = & cmake --version 2>&1 | Out-String
         $result.Cmake = @{ Exists = $true; Version = ($cmakeVer.Trim() -split "`n")[0] }
     } else {
         $result.Cmake = @{ Exists = $false; Version = $null }
@@ -178,11 +231,12 @@ function Get-WslChecks {
         Alive = $false
         DistroVersion = $null
         Tools = @{}
+        Proxies = @{}
         ProbeRaw = $null
     }
 
-    # Check if distro exists in wsl -l -v output
-    $list = (& wsl.exe -l -v 2>&1 | Out-String).Trim()
+    # Check if distro exists in wsl -l -v output (UTF-8 safe)
+    $list = Get-WslDistroListClean
     $distroExists = ($list -match [regex]::Escape($Distro))
 
     if (-not $distroExists) {
@@ -211,13 +265,32 @@ function Get-WslChecks {
     $result.Alive = $true
     $result.ProbeRaw = $probeResult.Stdout
 
+    # Strip anything before the first { (WSL init messages mixed into output)
+    $jsonText = $probeResult.Stdout
+    $jsonStart = $jsonText.IndexOf('{')
+    if ($jsonStart -ge 0) {
+        $jsonText = $jsonText.Substring($jsonStart)
+    }
+
     # Parse JSON
     try {
-        $json = $probeResult.Stdout | ConvertFrom-Json -ErrorAction Stop
+        $json = $jsonText | ConvertFrom-Json -ErrorAction Stop
         $result.DistroVersion = $json.distroVersion
         $result.Tools = $json.tools
     } catch {
         $result.DistroVersion = "PARSE_ERROR"
+    }
+
+    # ---- Proxy detection ----
+    $proxyResult = Invoke-WslBash -Distro $Distro -Command 'echo "http_proxy=${http_proxy:-}"; echo "https_proxy=${https_proxy:-}"; echo "all_proxy=${all_proxy:-}"; echo "no_proxy=${no_proxy:-}"'
+    if ($proxyResult.ExitCode -eq 0) {
+        $proxyInfo = @{}
+        foreach ($line in ($proxyResult.Stdout -split "`n")) {
+            if ($line -match '^(\w+)=(.*)$') {
+                $proxyInfo[$Matches[1]] = $Matches[2]
+            }
+        }
+        $result.Proxies = $proxyInfo
     }
 
     return $result
@@ -260,6 +333,24 @@ function New-Advice {
         }
         if ($missingTools.Count -gt 0) {
             $null = $list.Add("Tools missing in WSL: $($missingTools -join ', '). Run 'fix' command to auto-install: .\scripts\devenv.ps1 fix")
+        }
+    }
+
+    # ---- Proxy advice ----
+    $proxies = $WslChecks.Proxies
+    if ($proxies -and $proxies.Count -gt 0) {
+        $hasLocalhostProxy = $false
+        $proxyVars = @()
+        foreach ($key in $proxies.Keys) {
+            $val = $proxies[$key]
+            if ($val -match '127\.0\.0\.1|localhost') {
+                $hasLocalhostProxy = $true
+                $proxyVars += "$key=$val"
+            }
+        }
+        if ($hasLocalhostProxy) {
+            $null = $list.Add("WSL NAT mode does not support localhost proxy. Detected: $($proxyVars -join ', ').")
+            $null = $list.Add("  Recommended for apt: sudo env -u http_proxy -u https_proxy -u all_proxy -u no_proxy apt update")
         }
     }
 
@@ -371,6 +462,19 @@ function New-MarkdownReport {
     }
     $null = $sb.AppendLine()
 
+    # ---- Proxy
+    $proxies = $WslChecks.Proxies
+    if ($proxies -and $proxies.Count -gt 0 -and $proxies.Keys -contains 'http_proxy') {
+        $null = $sb.AppendLine("### Proxy")
+        $null = $sb.AppendLine()
+        $null = $sb.AppendLine("| Variable | Value |")
+        $null = $sb.AppendLine("|----------|-------|")
+        foreach ($key in $proxies.Keys) {
+            $null = $sb.AppendLine("| $key | $($proxies[$key]) |")
+        }
+        $null = $sb.AppendLine()
+    }
+
     # ---- Advice
     if ($Advice.Count -gt 0) {
         $null = $sb.AppendLine("---")
@@ -409,7 +513,12 @@ function New-CMakePresets {
         return $null
     }
 
-    $json = $result.Stdout | ConvertFrom-Json -ErrorAction Stop
+    # Strip WSL init garbage before JSON
+    $jsonText = $result.Stdout
+    $jsonStart = $jsonText.IndexOf('{')
+    if ($jsonStart -ge 0) { $jsonText = $jsonText.Substring($jsonStart) }
+
+    $json = $jsonText | ConvertFrom-Json -ErrorAction Stop
     $tools = $json.tools
 
     # Generator: Ninja > Unix Makefiles
@@ -423,40 +532,43 @@ function New-CMakePresets {
         $cCompiler   = 'gcc'
         $cxxCompiler = 'g++'
     } else {
-        $cCompiler   = ''
-        $cxxCompiler = ''
+        Write-StatusFail "No C++ compiler detected in WSL ($Distro). Run fix first: .\scripts\devenv.ps1 fix"
+        return $null
+    }
+
+    # Build debug preset
+    $debugPreset = @{
+        name          = 'debug'
+        displayName   = 'Debug'
+        generator     = $generator
+        binaryDir     = '${sourceDir}/out/build/debug'
+        cacheVariables = @{
+            CMAKE_BUILD_TYPE  = 'Debug'
+            CMAKE_C_COMPILER  = $cCompiler
+            CMAKE_CXX_COMPILER = $cxxCompiler
+        }
+    }
+
+    # Build release preset
+    $releasePreset = @{
+        name          = 'release'
+        displayName   = 'Release'
+        generator     = $generator
+        binaryDir     = '${sourceDir}/out/build/release'
+        cacheVariables = @{
+            CMAKE_BUILD_TYPE  = 'Release'
+            CMAKE_C_COMPILER  = $cCompiler
+            CMAKE_CXX_COMPILER = $cxxCompiler
+        }
     }
 
     $presets = @{
         version = 6
-        configurePresets = @(
-            @{
-                name        = 'debug'
-                displayName = 'Debug'
-                generator   = $generator
-                binaryDir   = '${sourceDir}/out/build/debug'
-                cacheVariables = @{
-                    CMAKE_BUILD_TYPE = 'Debug'
-                }
-            },
-            @{
-                name        = 'release'
-                displayName = 'Release'
-                generator   = $generator
-                binaryDir   = '${sourceDir}/out/build/release'
-                cacheVariables = @{
-                    CMAKE_BUILD_TYPE = 'Release'
-                }
-            }
-        )
-    }
-
-    # Add compiler if detected
-    if ($cCompiler) {
-        $presets.configurePresets[0].cacheVariables.CMAKE_C_COMPILER   = $cCompiler
-        $presets.configurePresets[0].cacheVariables.CMAKE_CXX_COMPILER = $cxxCompiler
-        $presets.configurePresets[1].cacheVariables.CMAKE_C_COMPILER   = $cCompiler
-        $presets.configurePresets[1].cacheVariables.CMAKE_CXX_COMPILER = $cxxCompiler
+        cmakeMinimumRequired = @{
+            major = 3
+            minor = 21
+        }
+        configurePresets = @($debugPreset, $releasePreset)
     }
 
     $presetJson = $presets | ConvertTo-Json -Depth 10
@@ -469,7 +581,7 @@ function New-CMakePresets {
     $summary = @{
         path      = $outPath
         generator = $generator
-        compiler  = if ($cCompiler) { "$cCompiler / $cxxCompiler" } else { 'none detected' }
+        compiler  = "$cCompiler / $cxxCompiler"
         presets   = @($presets.configurePresets | ForEach-Object { $_.name })
     }
 
@@ -574,22 +686,57 @@ function Invoke-DevEnvFix {
         }
     }
 
+    $missing = $missing | Select-Object -Unique
     if ($missing.Count -eq 0) {
         Write-StatusOK 'No missing packages to install.'
         return
     }
 
-    # Deduplicate
-    $missing = $missing | Select-Object -Unique
     Write-StatusWarn "Packages to install: $($missing -join ', ')"
+
+    # ---- Sudo check ----
+    Write-StatusInfo 'Checking sudo access (no password required)...'
+    $sudoCheck = Invoke-WslCommand -Distro $Distro -Command 'sudo -n true 2>&1' -TimeoutSeconds 15
+    if ($sudoCheck.ExitCode -ne 0) {
+        Write-StatusFail 'Sudo password required.'
+        Write-Host ''
+        Write-Host 'Please run:' -ForegroundColor Yellow
+        Write-Host "  wsl -d $Distro" -ForegroundColor Cyan
+        Write-Host '  sudo -v' -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host 'Then rerun:' -ForegroundColor Yellow
+        Write-Host "  powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 fix -Distro $Distro" -ForegroundColor Cyan
+        return
+    }
+    Write-StatusOK 'sudo access confirmed.'
+
+    # ---- Proxy detection & unset for apt ----
+    $proxies = $checkResult.WslChecks.Proxies
+    $hasLocalhostProxy = $false
+    if ($proxies -and $proxies.Count -gt 0) {
+        foreach ($key in $proxies.Keys) {
+            $val = $proxies[$key]
+            if ($val -match '127\.0\.0\.1|localhost') {
+                $hasLocalhostProxy = $true
+            }
+        }
+    }
+
+    # Build apt command with proxy unset if needed
+    $envUnset = ''
+    $proxyEnvVars = @('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
+    if ($hasLocalhostProxy) {
+        Write-StatusWarn 'localhost proxy detected. Temporarily disabling for apt...'
+        $unsetParts = $proxyEnvVars | ForEach-Object { "-u $_" }
+        $envUnset = "env $($unsetParts -join ' ')"
+    }
 
     # Step 1: apt update
     Write-StatusInfo 'Running apt update...'
-    $update = Invoke-WslBash -Distro $Distro -Command 'sudo apt update' -TimeoutSeconds 180
+    $update = Invoke-WslCommand -Distro $Distro -Command "sudo $envUnset apt update" -TimeoutSeconds 180
     if ($update.ExitCode -ne 0) {
-        Write-StatusFail "apt update failed. Stderr: $($update.Stderr)"
-        $errMsg = $update.Stderr -replace "`n", '; '
-        Write-StatusFail "Reason: $errMsg"
+        $errMsg = ($update.Stdout + "`n" + $update.Stderr) -replace "`n", '; '
+        Write-StatusFail "apt update failed: $errMsg"
         return
     }
     Write-StatusOK 'apt update completed.'
@@ -597,11 +744,10 @@ function Invoke-DevEnvFix {
     # Step 2: apt install
     $packages = $missing -join ' '
     Write-StatusInfo "Installing: $packages"
-    $install = Invoke-WslBash -Distro $Distro -Command "sudo apt install -y $packages" -TimeoutSeconds 300
+    $install = Invoke-WslCommand -Distro $Distro -Command "sudo $envUnset apt install -y $packages" -TimeoutSeconds 300
     if ($install.ExitCode -ne 0) {
-        Write-StatusFail "apt install failed. Exit code: $($install.ExitCode)"
-        $errMsg = $install.Stderr -replace "`n", '; '
-        Write-StatusFail "Stderr: $errMsg"
+        $errMsg = ($install.Stdout + "`n" + $install.Stderr) -replace "`n", '; '
+        Write-StatusFail "apt install failed: $errMsg"
         return
     }
     Write-StatusOK 'Packages installed.'
@@ -633,7 +779,23 @@ function Invoke-DevEnvReport {
             Write-StatusOK "JSON report already exists: $existing"
         }
         if (-not $JsonOnly) {
-            New-MarkdownReport -WinChecks $data.windows -WslChecks $data.wsl -Advice @($data.advice) -Summary $data.summary -OutputPath "$OutputDir\report.md"
+            # Convert JSON camelCase props back to PascalCase for New-MarkdownReport
+            $win = @{
+                PowerShell  = @{ Version = $data.windows.powershell.version; AtLeast7 = [int]($data.windows.powershell.version -split '\.')[0] -ge 7 }
+                IsAdmin     = [bool]$data.windows.powershell.admin
+                WslExists   = [bool]$data.windows.wsl.exists
+                WslVersion  = $data.windows.wsl.version
+                WslDistroList = $data.windows.wsl.distros
+                Git         = $data.windows.git
+                Cmake       = $data.windows.cmake
+            }
+            $wsl = @{
+                Distro        = $data.distro
+                Alive         = [bool]$data.wsl.alive
+                DistroVersion = $data.wsl.distroVersion
+                Tools         = $data.wsl.tools
+            }
+            New-MarkdownReport -WinChecks $win -WslChecks $wsl -Advice @($data.advice) -Summary $data.summary -OutputPath "$OutputDir\report.md"
             Write-StatusOK "Markdown report -> $OutputDir\report.md"
         }
     } else {
@@ -653,6 +815,11 @@ function Invoke-DevEnvPreset {
 
     Write-Header "DevEnvDoctor - CMakePresets generation"
     $summary = New-CMakePresets -Distro $Distro -ProjectRoot $ProjectRoot -OutputDir $OutputDir -Force:$Force
+
+    if (-not $summary) {
+        Write-StatusFail 'CMakePresets.json generation failed.'
+        return
+    }
 
     # Append preset info to report if exists
     $reportPath = Join-Path $OutputDir 'report.json'

@@ -1,12 +1,18 @@
 # DevEnvDoctor
 
-**DevEnvDoctor** is a PowerShell-based diagnostic tool for Windows developers using WSL (Windows Subsystem for Linux). It checks your Windows and WSL development environment, reports missing tools, and can automatically install them.
+**DevEnvDoctor** is a PowerShell-based diagnostic tool for Windows developers using WSL (Windows Subsystem for Linux). It checks your Windows and WSL development environment, reports missing tools, detects proxy issues, and can automatically install missing packages.
 
-## Quick start
+## Quick Start
 
 ```powershell
-# Clone or copy the project, then:
+# Run diagnostics
 powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 check
+
+# Install missing tools
+powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 fix
+
+# Generate CMakePresets.json
+powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 preset
 ```
 
 ## Commands
@@ -24,8 +30,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 check
 |-----------------|---------|------------|------------------------------------------|
 | `-Distro`       | string  | `Ubuntu`   | Target WSL distribution name             |
 | `-OutputDir`    | string  | `reports/` | Directory for report output              |
-| `--json-only`   | switch  | off        | Only produce `report.json`               |
-| `--md-only`     | switch  | off        | Only produce `report.md`                 |
+| `-JsonOnly`     | switch  | off        | Only produce `report.json`               |
+| `-MdOnly`       | switch  | off        | Only produce `report.md`                 |
 | `-NoColor`      | switch  | off        | Disable colored console output (CI-safe) |
 
 ### Examples
@@ -44,10 +50,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 check
 .\scripts\devenv.ps1 preset -Distro Ubuntu
 
 # CI-friendly: JSON only, no colors
-.\scripts\devenv.ps1 check --json-only -NoColor
+.\scripts\devenv.ps1 check -JsonOnly -NoColor
 ```
 
-## What is checked
+## Diagnostics
 
 ### Windows side
 - PowerShell version (7+ recommended)
@@ -60,17 +66,79 @@ powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 check
 - Distro availability and boot status
 - Ubuntu version
 - Development tools: g++, clang++, cmake, make, ninja, java, javac, python3
+- **Proxy detection** — detects `http_proxy`/`https_proxy` pointing to `localhost`/`127.0.0.1` (WSL NAT limitation)
 
-### Fix mode
-- Runs `sudo apt update` then `sudo apt install -y` for each missing tool
-- Reports stderr on failure
-- Re-checks and updates report after installation
+## Fix mode
 
-### Preset mode
-- Generates `CMakePresets.json` (version 6) at project root
-- Generator: **Ninja** if available, otherwise **Unix Makefiles**
-- Compiler: **clang** if `clang++` is detected, otherwise **gcc/g++**
-- Presets: `debug` and `release` with `out/build/<presetName>` binary dirs
+The `fix` command:
+1. Runs `check` first to identify missing packages
+2. **Verifies sudo access** with `sudo -n true` — if password required, prints clear instructions and stops
+3. Detects localhost proxy configuration and **temporarily disables it** for `apt` commands
+4. Runs `sudo apt update` then `sudo apt install -y` for each missing package
+5. Re-runs `check` and updates report
+
+### If sudo requires a password
+
+```
+Sudo password required.
+
+Please run:
+  wsl -d Ubuntu
+  sudo -v
+
+Then rerun:
+  powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 fix
+```
+
+## Preset mode
+
+Generates `CMakePresets.json` (version 6) with `cmakeMinimumRequired` 3.21.
+
+### Generator priority
+1. **Ninja** — if `ninja` is installed in WSL
+2. **Unix Makefiles** — fallback
+
+### Compiler priority
+1. **clang/clang++** — if `clang++` detected
+2. **gcc/g++** — fallback
+
+### Generated structure
+
+```json
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21
+  },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    }
+  ]
+}
+```
+
+If no compiler is detected, `preset` fails with a clear error and suggests running `fix` first.
 
 ## Output
 
@@ -92,27 +160,38 @@ reports/
 | `windows.git` / `windows.cmake` | Windows-side tool presence          |
 | `wsl.alive`                  | Whether the WSL distro is responsive   |
 | `wsl.tools`                  | Per-tool existence + version           |
+| `wsl.proxies`                | Detected proxy environment variables   |
 | `advice`                     | Deduplicated actionable suggestions    |
 | `cmakePresets`               | Present after `preset` command         |
 
-## Common issues
+### report.md sections
+
+- **Windows Environment** — PS version, admin, WSL, git, cmake
+- **WSL Environment** — distro status, version, all tools
+- **Proxy** — detected proxy variables (when present)
+- **Advice** — actionable, deduplicated recommendations
+
+## Common Issues
 
 | Symptom                          | Solution                                               |
 |----------------------------------|--------------------------------------------------------|
-| `wsl: command not found`         | Install WSL: `wsl --install` (admin), then reboot      |
-| `The specified distro not found` | Install distro: `wsl --install -d Ubuntu`              |
-| `apt update` fails               | Check WSL network: `wsl -- bash -c "ping google.com"`  |
-| `apt install` asks for password  | The tool uses `sudo` — ensure your WSL user has sudo   |
-| `Access denied` on script        | Use `-ExecutionPolicy Bypass` flag                     |
+| `wsl: command not found`         | Run `wsl --install` as admin, then reboot              |
+| `The specified distro not found` | Run `wsl --install -d Ubuntu`                          |
+| `sudo: a password is required`   | In WSL: `sudo -v` to cache credentials, then retry     |
+| `apt update` hangs / slow        | Check proxy: `wsl -- echo "$http_proxy"`. Unset if bad |
+| `WSL NAT mode does not support localhost proxy` | Run fix which auto-disables proxy for apt    |
+| `apt update` fails                | Check WSL network: `wsl -- bash -c "ping google.com"` |
+| `Access denied` on script         | Use `-ExecutionPolicy Bypass` flag                     |
+| WSL version shows garbled text   | Unicode encoding issue in PS 5.1 — upgrade to PS 7     |
 
 ## Requirements
 
 - Windows 10 2004+ / Windows 11
-- PowerShell 7.0+ (recommended) or PowerShell 5.1 with limited features
+- PowerShell 5.1+ (7.0+ recommended for best Unicode handling)
 - WSL 2 with a Linux distro (default: Ubuntu)
 - Linux distro must have `sudo` configured for the default user
 
-## Project structure
+## Project Structure
 
 ```
 DevEnvDoctor/
@@ -128,6 +207,14 @@ DevEnvDoctor/
   README.md
   LICENSE
 ```
+
+## Technical Notes
+
+### UTF-8 Encoding
+All WSL interactions use `Execute-Process` with `StandardOutputEncoding = UTF8` and `StandardErrorEncoding = UTF8`, ensuring correct output in Chinese/Japanese Windows environments.
+
+### WSL Invocation
+Commands are passed to WSL via base64-encoded temp files to avoid quoting issues across PowerShell, cmd.exe, and bash. This method is robust against special characters in both Windows and Linux paths.
 
 ---
 
