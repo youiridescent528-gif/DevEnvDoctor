@@ -5,6 +5,10 @@
 ## Quick Start
 
 ```powershell
+# One-click doctor mode (check + fix + score)
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+# Or use the script directly:
 # Run diagnostics
 powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 check
 
@@ -23,6 +27,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 preset
 | `fix`         | Diagnose + install missing WSL packages via `apt`              |
 | `report`      | Regenerate report from last check data, or run check if absent |
 | `preset`      | Generate `CMakePresets.json` based on detected WSL tools       |
+| `doctor`      | **One-click mode:** check → fix → re-check → score             |
 
 ### Options
 
@@ -33,10 +38,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 preset
 | `-JsonOnly`     | switch  | off        | Only produce `report.json`               |
 | `-MdOnly`       | switch  | off        | Only produce `report.md`                 |
 | `-NoColor`      | switch  | off        | Disable colored console output (CI-safe) |
+| `-Yes`          | switch  | off        | Auto-confirm prompts (for CI/automation) |
 
 ### Examples
 
 ```powershell
+# One-click doctor mode
+.\install.ps1
+
+# Doctor mode with auto-confirm (no prompt)
+.\install.ps1 -Yes
+
 # Basic check
 .\scripts\devenv.ps1 check
 
@@ -67,6 +79,56 @@ powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 preset
 - Ubuntu version
 - Development tools: g++, clang++, cmake, make, ninja, java, javac, python3
 - **Proxy detection** — detects `http_proxy`/`https_proxy` pointing to `localhost`/`127.0.0.1` (WSL NAT limitation)
+
+## Environment Score
+
+DevEnvDoctor calculates a **0–100 environment score** based on tool presence and configuration:
+
+| Category                | Max Points | Criteria                              |
+|-------------------------|------------|---------------------------------------|
+| WSL Running             | 25         | Distro alive and responsive           |
+| C++ Compiler            | 20         | g++ or clang++ present               |
+| Build Tools             | 20         | cmake (8), make (6), ninja (6)        |
+| Python 3                | 10         | python3 present                       |
+| Java                    | 10         | java (5) + javac (5)                  |
+| PowerShell 7+           | 10         | Running in PowerShell 7+              |
+| Git                     | 5          | Git for Windows installed             |
+
+### Developer Readiness Level
+
+| Score Range | Level       | Description                            |
+|-------------|-------------|----------------------------------------|
+| 85–100      | **Pro**     | Full development environment ready     |
+| 60–84       | **Ready**   | Core tools present, some gaps          |
+| 0–59        | **Beginner**| Missing critical components            |
+
+The score and readiness level appear in both JSON and Markdown reports, and in the doctor mode summary.
+
+## Doctor Mode (One-Click Setup)
+
+The `doctor` command combines check + fix + re-check into a single workflow:
+
+```
+doctor → check → fix? → install packages → re-check → score → report
+```
+
+```powershell
+# Run doctor mode
+powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 doctor
+
+# Auto-confirm fix (skip prompt)
+powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 doctor -Yes
+```
+
+## Installer
+
+`install.ps1` provides a single-command entry point for new environments:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+This runs doctor mode with default settings — ideal for setting up a new machine.
 
 ## Fix mode
 
@@ -155,6 +217,8 @@ reports/
 | Field                        | Description                            |
 |------------------------------|----------------------------------------|
 | `summary`                    | `OK` / `WARN` / `FAIL`                |
+| `score`                      | Environment score (0–100)              |
+| `readinessLevel`             | `Pro` / `Ready` / `Beginner`          |
 | `windows.powershell`         | PowerShell version + admin status      |
 | `windows.wsl`                | WSL version and distro list            |
 | `windows.git` / `windows.cmake` | Windows-side tool presence          |
@@ -195,6 +259,7 @@ reports/
 
 ```
 DevEnvDoctor/
+  install.ps1           # One-click installer (check + fix + score)
   scripts/
     devenv.ps1        # Entry point
     wsl_probe.sh      # WSL probe script (bash)

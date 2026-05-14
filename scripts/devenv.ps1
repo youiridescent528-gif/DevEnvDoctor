@@ -5,7 +5,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('check', 'fix', 'report', 'preset')]
+    [ValidateSet('check', 'fix', 'report', 'preset', 'doctor')]
     [string]$Command = 'check',
 
     [Parameter()]
@@ -21,7 +21,10 @@ param(
     [switch]$MdOnly,
 
     [Parameter()]
-    [switch]$NoColor
+    [switch]$NoColor,
+
+    [Parameter()]
+    [switch]$Yes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,5 +62,8 @@ switch ($Command) {
     }
     'preset' {
         Invoke-DevEnvPreset -Distro $Distro -ProjectRoot $ProjectRoot -OutputDir $OutputDir -Force
+    }
+    'doctor' {
+        Invoke-DevEnvDoctor -Distro $Distro -OutputDir $OutputDir -Yes:$Yes
     }
 }

@@ -115,16 +115,12 @@ function Invoke-WslBash {
     )
 
     # Write script to a Windows temp file, then execute inside WSL via /mnt/
-    # This completely avoids all cmdline quoting issues
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Command))
     $tmpFile = [System.IO.Path]::GetTempFileName()
     try {
         [System.IO.File]::WriteAllText($tmpFile, $encoded)
-
-        # Convert C:\path\to\file -> /mnt/c/path/to/file (WSL path)
         $driveLetter = $tmpFile.Substring(0, 1).ToLower()
         $wslPath = "/mnt/$driveLetter" + ($tmpFile.Substring(2) -replace '\\', '/')
-
         $result = Execute-Process -FileName 'cmd.exe' -Arguments "/c wsl.exe -d $Distro -- bash -c `"base64 -d $wslPath | bash`" 2>&1" -TimeoutSeconds $TimeoutSeconds
         return $result
     } catch {
@@ -144,7 +140,6 @@ function Invoke-WslCommand {
         [int]$TimeoutSeconds = 120
     )
 
-    # For simple commands (no pipes/redirects), use direct bash -c
     $result = Execute-Process -FileName 'cmd.exe' -Arguments "/c wsl.exe -d $Distro -- bash -c `"$Command`" 2>&1" -TimeoutSeconds $TimeoutSeconds
     return $result
 }
@@ -161,35 +156,23 @@ function Test-Admin {
 
 function Get-WslVersionClean {
     $result = Execute-Process -FileName 'wsl.exe' -Arguments '--version' -TimeoutSeconds 15
-    $output = $result.Stdout
-    # Strip null bytes from UTF-16 corruption, keep first line
-    $output = $output -replace '\0', ''
+    $output = $result.Stdout -replace '\0', ''
     return ($output -split "`n")[0].Trim()
 }
 
 function Get-WslDistroListClean {
     $result = Execute-Process -FileName 'wsl.exe' -Arguments '-l -v' -TimeoutSeconds 15
-    $output = $result.Stdout
-    return ($output -replace '\0', '').Trim()
+    $output = $result.Stdout -replace '\0', ''
+    return $output.Trim()
 }
 
 function Get-WindowsChecks {
     $result = @{}
-
-    # PowerShell version
     $psVer = $PSVersionTable.PSVersion
-    $result.PowerShell = @{
-        Version = $psVer.ToString()
-        AtLeast7 = $psVer.Major -ge 7
-    }
-
-    # Admin
+    $result.PowerShell = @{ Version = $psVer.ToString(); AtLeast7 = $psVer.Major -ge 7 }
     $result.IsAdmin = Test-Admin
-
-    # wsl.exe existence
     $wslCmd = Get-Command 'wsl.exe' -ErrorAction SilentlyContinue
     $result.WslExists = $null -ne $wslCmd
-
     if ($result.WslExists) {
         $result.WslVersion = Get-WslVersionClean
         $result.WslDistroList = Get-WslDistroListClean
@@ -197,8 +180,6 @@ function Get-WindowsChecks {
         $result.WslVersion = $null
         $result.WslDistroList = $null
     }
-
-    # Git (Windows)
     $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
     if ($gitCmd) {
         $gitVer = & git --version 2>&1 | Out-String
@@ -206,8 +187,6 @@ function Get-WindowsChecks {
     } else {
         $result.Git = @{ Exists = $false; Version = $null }
     }
-
-    # CMake (Windows)
     $cmakeCmd = Get-Command 'cmake' -ErrorAction SilentlyContinue
     if ($cmakeCmd) {
         $cmakeVer = & cmake --version 2>&1 | Out-String
@@ -215,7 +194,6 @@ function Get-WindowsChecks {
     } else {
         $result.Cmake = @{ Exists = $false; Version = $null }
     }
-
     return $result
 }
 
@@ -227,73 +205,98 @@ function Get-WslChecks {
     param([string]$Distro)
 
     $result = @{
-        Distro = $Distro
-        Alive = $false
-        DistroVersion = $null
-        Tools = @{}
-        Proxies = @{}
-        ProbeRaw = $null
+        Distro = $Distro; Alive = $false; DistroVersion = $null
+        Tools = @{}; Proxies = @{}; ProbeRaw = $null
     }
 
-    # Check if distro exists in wsl -l -v output (UTF-8 safe)
     $list = Get-WslDistroListClean
-    $distroExists = ($list -match [regex]::Escape($Distro))
-
-    if (-not $distroExists) {
-        $result.DistroVersion = "NOT_FOUND"
-        return $result
+    if (-not ($list -match [regex]::Escape($Distro))) {
+        $result.DistroVersion = "NOT_FOUND"; return $result
     }
 
-    # Read probe script and execute inline
     $probePath = Join-Path $PSScriptRoot '..\scripts\wsl_probe.sh'
     $probeContent = Get-Content $probePath -Raw -ErrorAction SilentlyContinue
+    if (-not $probeContent) { $result.DistroVersion = "PROBE_MISSING"; return $result }
 
-    if (-not $probeContent) {
-        $result.DistroVersion = "PROBE_MISSING"
-        return $result
-    }
-
-    # Execute probe inline
     $probeResult = Invoke-WslBash -Distro $Distro -Command $probeContent
-
     if ($probeResult.ExitCode -ne 0 -or -not $probeResult.Stdout) {
-        $result.DistroVersion = "PROBE_FAILED"
-        $result.ProbeRaw = $probeResult.Stderr
-        return $result
+        $result.DistroVersion = "PROBE_FAILED"; $result.ProbeRaw = $probeResult.Stderr; return $result
     }
 
     $result.Alive = $true
     $result.ProbeRaw = $probeResult.Stdout
-
-    # Strip anything before the first { (WSL init messages mixed into output)
     $jsonText = $probeResult.Stdout
     $jsonStart = $jsonText.IndexOf('{')
-    if ($jsonStart -ge 0) {
-        $jsonText = $jsonText.Substring($jsonStart)
-    }
+    if ($jsonStart -ge 0) { $jsonText = $jsonText.Substring($jsonStart) }
 
-    # Parse JSON
     try {
         $json = $jsonText | ConvertFrom-Json -ErrorAction Stop
-        $result.DistroVersion = $json.distroVersion
-        $result.Tools = $json.tools
-    } catch {
-        $result.DistroVersion = "PARSE_ERROR"
-    }
+        $result.DistroVersion = $json.distroVersion; $result.Tools = $json.tools
+    } catch { $result.DistroVersion = "PARSE_ERROR" }
 
-    # ---- Proxy detection ----
+    # Proxy detection
     $proxyResult = Invoke-WslBash -Distro $Distro -Command 'echo "http_proxy=${http_proxy:-}"; echo "https_proxy=${https_proxy:-}"; echo "all_proxy=${all_proxy:-}"; echo "no_proxy=${no_proxy:-}"'
     if ($proxyResult.ExitCode -eq 0) {
         $proxyInfo = @{}
         foreach ($line in ($proxyResult.Stdout -split "`n")) {
-            if ($line -match '^(\w+)=(.*)$') {
-                $proxyInfo[$Matches[1]] = $Matches[2]
-            }
+            if ($line -match '^(\w+)=(.*)$') { $proxyInfo[$Matches[1]] = $Matches[2] }
         }
         $result.Proxies = $proxyInfo
     }
-
     return $result
+}
+
+#endregion
+
+#region ---- Scoring ----
+
+function Get-EnvironmentScore {
+    param($WinChecks, $WslChecks)
+
+    $score = 0
+
+    # WSL running: +25
+    if ($WslChecks.Alive -and $WslChecks.DistroVersion -ne 'NOT_FOUND') { $score += 25 }
+
+    # C++ compilers: +20
+    $tools = $WslChecks.Tools
+    if ($tools) {
+        $hasGpp = $false; $hasClang = $false
+        try { $hasGpp = $tools.'g++'.exists -eq $true } catch {}
+        try { $hasClang = $tools.'clang++'.exists -eq $true } catch {}
+        if ($hasGpp -or $hasClang) { $score += 20 }
+
+        # cmake + make + ninja: +20
+        $buildPoints = 0
+        try { if ($tools.cmake.exists)  { $buildPoints += 8 } } catch {}
+        try { if ($tools.make.exists)   { $buildPoints += 6 } } catch {}
+        try { if ($tools.ninja.exists)   { $buildPoints += 6 } } catch {}
+        $score += $buildPoints
+
+        # java + javac: +10
+        $javaPoints = 0
+        try { if ($tools.java.exists)  { $javaPoints += 5 } } catch {}
+        try { if ($tools.javac.exists) { $javaPoints += 5 } } catch {}
+        $score += $javaPoints
+
+        # python3: +10
+        try { if ($tools.python3.exists) { $score += 10 } } catch {}
+    }
+
+    # Windows git: +5
+    try { if ($WinChecks.Git.Exists) { $score += 5 } } catch {}
+
+    # PowerShell 7: +10
+    try { if ($WinChecks.PowerShell.AtLeast7) { $score += 10 } } catch {}
+
+    return [Math]::Min($score, 100)
+}
+
+function Get-DeveloperReadinessLevel {
+    param([int]$Score)
+    if ($Score -ge 85) { return 'Pro' }
+    if ($Score -ge 60) { return 'Ready' }
+    return 'Beginner'
 }
 
 #endregion
@@ -305,7 +308,6 @@ function New-Advice {
 
     $list = [System.Collections.ArrayList]@()
 
-    # Windows
     if (-not $WinChecks.WslExists) {
         $null = $list.Add("WSL is not installed. Run 'wsl --install' from an admin PowerShell and reboot.")
     }
@@ -319,7 +321,6 @@ function New-Advice {
         $null = $list.Add("Git not found on Windows. Install from https://git-scm.com")
     }
 
-    # WSL
     if ($WslChecks.DistroVersion -eq 'NOT_FOUND') {
         $null = $list.Add("WSL distro '$($WslChecks.Distro)' not found. Run 'wsl --install -d $($WslChecks.Distro)' or 'wsl --install' for default.")
     } elseif ($WslChecks.DistroVersion -eq 'PROBE_FAILED' -or -not $WslChecks.Alive) {
@@ -327,26 +328,20 @@ function New-Advice {
     } elseif ($WslChecks.Alive) {
         $missingTools = @()
         foreach ($t in ($WslChecks.Tools | Get-Member -MemberType NoteProperty | Select-Object -ExpandProperty Name)) {
-            if (-not $WslChecks.Tools.$t.exists) {
-                $missingTools += $t
-            }
+            if (-not $WslChecks.Tools.$t.exists) { $missingTools += $t }
         }
         if ($missingTools.Count -gt 0) {
             $null = $list.Add("Tools missing in WSL: $($missingTools -join ', '). Run 'fix' command to auto-install: .\scripts\devenv.ps1 fix")
         }
     }
 
-    # ---- Proxy advice ----
+    # Proxy advice
     $proxies = $WslChecks.Proxies
     if ($proxies -and $proxies.Count -gt 0) {
-        $hasLocalhostProxy = $false
-        $proxyVars = @()
+        $hasLocalhostProxy = $false; $proxyVars = @()
         foreach ($key in $proxies.Keys) {
             $val = $proxies[$key]
-            if ($val -match '127\.0\.0\.1|localhost') {
-                $hasLocalhostProxy = $true
-                $proxyVars += "$key=$val"
-            }
+            if ($val -match '127\.0\.0\.1|localhost') { $hasLocalhostProxy = $true; $proxyVars += "$key=$val" }
         }
         if ($hasLocalhostProxy) {
             $null = $list.Add("WSL NAT mode does not support localhost proxy. Detected: $($proxyVars -join ', ').")
@@ -354,9 +349,7 @@ function New-Advice {
         }
     }
 
-    # Deduplicate
-    $unique = $list | Select-Object -Unique
-    return @($unique)
+    return @($list | Select-Object -Unique)
 }
 
 #endregion
@@ -366,20 +359,11 @@ function New-Advice {
 function Get-Summary {
     param($WinChecks, $WslChecks, $Advice)
 
-    if (-not $WinChecks.WslExists -or $WslChecks.DistroVersion -eq 'NOT_FOUND') {
-        return 'FAIL'
-    }
-    if ($WslChecks.DistroVersion -eq 'PROBE_FAILED' -or -not $WslChecks.Alive) {
-        return 'FAIL'
-    }
-    if (-not $WinChecks.PowerShell.AtLeast7 -or -not $WinChecks.IsAdmin -or -not $WinChecks.Git.Exists) {
-        return 'WARN'
-    }
-    # Check for missing WSL tools
+    if (-not $WinChecks.WslExists -or $WslChecks.DistroVersion -eq 'NOT_FOUND') { return 'FAIL' }
+    if ($WslChecks.DistroVersion -eq 'PROBE_FAILED' -or -not $WslChecks.Alive) { return 'FAIL' }
+    if (-not $WinChecks.PowerShell.AtLeast7 -or -not $WinChecks.IsAdmin -or -not $WinChecks.Git.Exists) { return 'WARN' }
     foreach ($t in ($WslChecks.Tools | Get-Member -MemberType NoteProperty | Select-Object -ExpandProperty Name)) {
-        if (-not $WslChecks.Tools.$t.exists) {
-            return 'WARN'
-        }
+        if (-not $WslChecks.Tools.$t.exists) { return 'WARN' }
     }
     return 'OK'
 }
@@ -391,9 +375,14 @@ function Get-Summary {
 function New-JsonReport {
     param($WinChecks, $WslChecks, $Advice, $Summary, $OutputPath)
 
+    $score = Get-EnvironmentScore -WinChecks $WinChecks -WslChecks $WslChecks
+    $level = Get-DeveloperReadinessLevel -Score $score
+
     $report = @{
         timestamp      = (Get-Date).ToString('o')
         summary        = $Summary
+        score          = $score
+        readinessLevel = $level
         distro         = $WslChecks.Distro
         windows        = @{
             powershell  = @{ version = $WinChecks.PowerShell.Version; admin = $WinChecks.IsAdmin }
@@ -417,6 +406,9 @@ function New-JsonReport {
 function New-MarkdownReport {
     param($WinChecks, $WslChecks, $Advice, $Summary, $OutputPath)
 
+    $score = Get-EnvironmentScore -WinChecks $WinChecks -WslChecks $WslChecks
+    $level = Get-DeveloperReadinessLevel -Score $score
+
     $sb = New-Object System.Text.StringBuilder
 
     $null = $sb.AppendLine("# DevEnvDoctor Report")
@@ -424,6 +416,15 @@ function New-MarkdownReport {
     $null = $sb.AppendLine("**Generated:** $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
     $null = $sb.AppendLine("**Distro:** $($WslChecks.Distro)")
     $null = $sb.AppendLine("**Summary:** $Summary")
+    $null = $sb.AppendLine("**Environment Score:** $score/100 ($level)")
+    $null = $sb.AppendLine()
+
+    # ---- Score bar
+    $barLen = 20
+    $filled = [Math]::Floor($score / 100 * $barLen)
+    $empty = $barLen - $filled
+    $bar = ('#' * $filled) + ('-' * $empty)
+    $null = $sb.AppendLine("$bar $score/100")
     $null = $sb.AppendLine()
 
     # ---- Windows
@@ -450,14 +451,19 @@ function New-MarkdownReport {
     $null = $sb.AppendLine()
     $null = $sb.AppendLine("### Tools")
     $null = $sb.AppendLine()
-    $null = $sb.AppendLine("| Tool | Status |")
-    $null = $sb.AppendLine("|------|--------|")
+    $null = $sb.AppendLine("| Tool | Status | Points |")
+    $null = $sb.AppendLine("|------|--------|--------|")
     foreach ($t in ($WslChecks.Tools | Get-Member -MemberType NoteProperty | Select-Object -ExpandProperty Name)) {
         $info = $WslChecks.Tools.$t
+        $pts = switch ($t) {
+            'g++'     { 10 }; 'clang++' { 10 }; 'cmake' { 8 }; 'make' { 6 }
+            'ninja'   { 6 }; 'java'    { 5 }; 'javac' { 5 }; 'python3' { 10 }
+            default   { 0 }
+        }
         if ($info.exists) {
-            $null = $sb.AppendLine("| $t | [OK] $($info.version) |")
+            $null = $sb.AppendLine("| $t | [OK] $($info.version) | $pts |")
         } else {
-            $null = $sb.AppendLine("| $t | [FAIL] Not found |")
+            $null = $sb.AppendLine("| $t | [FAIL] Not found | 0 |")
         }
     }
     $null = $sb.AppendLine()
@@ -469,9 +475,7 @@ function New-MarkdownReport {
         $null = $sb.AppendLine()
         $null = $sb.AppendLine("| Variable | Value |")
         $null = $sb.AppendLine("|----------|-------|")
-        foreach ($key in $proxies.Keys) {
-            $null = $sb.AppendLine("| $key | $($proxies[$key]) |")
-        }
+        foreach ($key in $proxies.Keys) { $null = $sb.AppendLine("| $key | $($proxies[$key]) |") }
         $null = $sb.AppendLine()
     }
 
@@ -480,9 +484,7 @@ function New-MarkdownReport {
         $null = $sb.AppendLine("---")
         $null = $sb.AppendLine("## Advice")
         $null = $sb.AppendLine()
-        foreach ($a in $Advice) {
-            $null = $sb.AppendLine("- $a")
-        }
+        foreach ($a in $Advice) { $null = $sb.AppendLine("- $a") }
         $null = $sb.AppendLine()
     }
 
@@ -503,17 +505,14 @@ function New-CMakePresets {
         [switch]$Force
     )
 
-    # Run WSL probe to detect compiler / generator
     $probePath = Join-Path $ProjectRoot 'scripts\wsl_probe.sh'
     $probeContent = Get-Content $probePath -Raw -ErrorAction Stop
     $result = Invoke-WslBash -Distro $Distro -Command $probeContent
 
     if ($result.ExitCode -ne 0) {
-        Write-StatusFail "WSL probe failed: $($result.Stderr)"
-        return $null
+        Write-StatusFail "WSL probe failed: $($result.Stderr)"; return $null
     }
 
-    # Strip WSL init garbage before JSON
     $jsonText = $result.Stdout
     $jsonStart = $jsonText.IndexOf('{')
     if ($jsonStart -ge 0) { $jsonText = $jsonText.Substring($jsonStart) }
@@ -521,81 +520,48 @@ function New-CMakePresets {
     $json = $jsonText | ConvertFrom-Json -ErrorAction Stop
     $tools = $json.tools
 
-    # Generator: Ninja > Unix Makefiles
     $generator = if ($tools.ninja.exists) { 'Ninja' } else { 'Unix Makefiles' }
 
-    # Compiler: clang > gcc
     if ($tools.'clang++'.exists) {
-        $cCompiler   = 'clang'
-        $cxxCompiler = 'clang++'
+        $cCompiler = 'clang'; $cxxCompiler = 'clang++'
     } elseif ($tools.'g++'.exists) {
-        $cCompiler   = 'gcc'
-        $cxxCompiler = 'g++'
+        $cCompiler = 'gcc'; $cxxCompiler = 'g++'
     } else {
         Write-StatusFail "No C++ compiler detected in WSL ($Distro). Run fix first: .\scripts\devenv.ps1 fix"
         return $null
     }
 
-    # Build debug preset
     $debugPreset = @{
-        name          = 'debug'
-        displayName   = 'Debug'
-        generator     = $generator
-        binaryDir     = '${sourceDir}/out/build/debug'
-        cacheVariables = @{
-            CMAKE_BUILD_TYPE  = 'Debug'
-            CMAKE_C_COMPILER  = $cCompiler
-            CMAKE_CXX_COMPILER = $cxxCompiler
-        }
+        name = 'debug'; displayName = 'Debug'; generator = $generator
+        binaryDir = '${sourceDir}/out/build/debug'
+        cacheVariables = @{ CMAKE_BUILD_TYPE = 'Debug'; CMAKE_C_COMPILER = $cCompiler; CMAKE_CXX_COMPILER = $cxxCompiler }
     }
-
-    # Build release preset
     $releasePreset = @{
-        name          = 'release'
-        displayName   = 'Release'
-        generator     = $generator
-        binaryDir     = '${sourceDir}/out/build/release'
-        cacheVariables = @{
-            CMAKE_BUILD_TYPE  = 'Release'
-            CMAKE_C_COMPILER  = $cCompiler
-            CMAKE_CXX_COMPILER = $cxxCompiler
-        }
+        name = 'release'; displayName = 'Release'; generator = $generator
+        binaryDir = '${sourceDir}/out/build/release'
+        cacheVariables = @{ CMAKE_BUILD_TYPE = 'Release'; CMAKE_C_COMPILER = $cCompiler; CMAKE_CXX_COMPILER = $cxxCompiler }
     }
 
     $presets = @{
         version = 6
-        cmakeMinimumRequired = @{
-            major = 3
-            minor = 21
-        }
+        cmakeMinimumRequired = @{ major = 3; minor = 21 }
         configurePresets = @($debugPreset, $releasePreset)
     }
 
     $presetJson = $presets | ConvertTo-Json -Depth 10
-
-    # Write to project root
     $outPath = Join-Path $ProjectRoot 'CMakePresets.json'
     Set-Content -Path $outPath -Value $presetJson -Encoding UTF8
 
-    # Build summary
-    $summary = @{
-        path      = $outPath
-        generator = $generator
-        compiler  = "$cCompiler / $cxxCompiler"
-        presets   = @($presets.configurePresets | ForEach-Object { $_.name })
-    }
+    $summary = @{ path = $outPath; generator = $generator; compiler = "$cCompiler / $cxxCompiler"; presets = @($presets.configurePresets | ForEach-Object { $_.name }) }
 
-    # Also copy to reports dir
     if (Test-Path $OutputDir) {
-        $reportCopy = Join-Path $OutputDir 'CMakePresets.generated.json'
-        Set-Content -Path $reportCopy -Value $presetJson -Encoding UTF8
+        Set-Content -Path (Join-Path $OutputDir 'CMakePresets.generated.json') -Value $presetJson -Encoding UTF8
     }
 
     Write-StatusOK "CMakePresets.json generated at $outPath"
     Write-StatusInfo "  Generator: $generator"
     Write-StatusInfo "  Compiler:  $cCompiler / $cxxCompiler"
     Write-StatusInfo "  Presets:   $($summary.presets -join ', ')"
-
     return $summary
 }
 
@@ -615,21 +581,21 @@ function Invoke-DevEnvCheck {
     Write-Header "DevEnvDoctor - Environment Check"
     Write-StatusInfo "Target WSL distro: $Distro"
 
-    # Phase 1: Windows checks
     Write-StatusInfo 'Checking Windows environment...'
     $win = Get-WindowsChecks
 
-    # Phase 2: WSL checks
     Write-StatusInfo "Checking WSL ($Distro)..."
     $wsl = Get-WslChecks -Distro $Distro
 
-    # Phase 3: Advice
     $advice = New-Advice -WinChecks $win -WslChecks $wsl
     $summary = Get-Summary -WinChecks $win -WslChecks $wsl -Advice $advice
 
-    # Phase 4: Console output
+    $score = Get-EnvironmentScore -WinChecks $win -WslChecks $wsl
+    $level = Get-DeveloperReadinessLevel -Score $score
+
     Write-Header 'Results'
     Write-Status "Summary: $summary" -Level $summary
+    Write-StatusInfo "Score: $score/100 ($level)"
 
     if (-not $MdOnly) {
         New-JsonReport -WinChecks $win -WslChecks $wsl -Advice $advice -Summary $summary -OutputPath "$OutputDir\report.json"
@@ -640,12 +606,7 @@ function Invoke-DevEnvCheck {
         Write-StatusOK "Markdown report -> $OutputDir\report.md"
     }
 
-    return @{
-        Summary = $summary
-        WinChecks = $win
-        WslChecks = $wsl
-        Advice = $advice
-    }
+    return @{ Summary = $summary; WinChecks = $win; WslChecks = $wsl; Advice = $advice; Score = $score; ReadinessLevel = $level }
 }
 
 function Invoke-DevEnvFix {
@@ -658,40 +619,25 @@ function Invoke-DevEnvFix {
     Write-Header "DevEnvDoctor - Fix mode"
     Write-StatusWarn "Fix mode will install missing packages in WSL ($Distro)"
 
-    # First run check
     $checkResult = Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -MdOnly
 
     $tools = $checkResult.WslChecks.Tools
     if (-not $tools -or $tools.PSObject.Properties.Count -eq 0) {
-        Write-StatusFail 'No tool data from WSL probe. Cannot continue fix.'
-        return
+        Write-StatusFail 'No tool data from WSL probe. Cannot continue fix.'; return
     }
 
-    # Map tool names to apt packages
     $aptMap = @{
-        'g++'     = 'g++'
-        'clang++' = 'clang'
-        'cmake'   = 'cmake'
-        'make'    = 'make'
-        'ninja'   = 'ninja-build'
-        'java'    = 'default-jre'
-        'javac'   = 'default-jdk'
-        'python3' = 'python3'
+        'g++' = 'g++'; 'clang++' = 'clang'; 'cmake' = 'cmake'; 'make' = 'make'
+        'ninja' = 'ninja-build'; 'java' = 'default-jre'; 'javac' = 'default-jdk'; 'python3' = 'python3'
     }
 
     $missing = @()
     foreach ($t in ($tools | Get-Member -MemberType NoteProperty | Select-Object -ExpandProperty Name)) {
-        if (-not $tools.$t.exists -and $aptMap.ContainsKey($t)) {
-            $missing += $aptMap[$t]
-        }
+        if (-not $tools.$t.exists -and $aptMap.ContainsKey($t)) { $missing += $aptMap[$t] }
     }
-
     $missing = $missing | Select-Object -Unique
-    if ($missing.Count -eq 0) {
-        Write-StatusOK 'No missing packages to install.'
-        return
-    }
 
+    if ($missing.Count -eq 0) { Write-StatusOK 'No missing packages to install.'; return }
     Write-StatusWarn "Packages to install: $($missing -join ', ')"
 
     # ---- Sudo check ----
@@ -710,52 +656,54 @@ function Invoke-DevEnvFix {
     }
     Write-StatusOK 'sudo access confirmed.'
 
-    # ---- Proxy detection & unset for apt ----
-    $proxies = $checkResult.WslChecks.Proxies
+    # ---- Proxy detection & unset ----
     $hasLocalhostProxy = $false
+    $proxies = $checkResult.WslChecks.Proxies
     if ($proxies -and $proxies.Count -gt 0) {
         foreach ($key in $proxies.Keys) {
-            $val = $proxies[$key]
-            if ($val -match '127\.0\.0\.1|localhost') {
-                $hasLocalhostProxy = $true
-            }
+            if ($proxies[$key] -match '127\.0\.0\.1|localhost') { $hasLocalhostProxy = $true }
         }
     }
 
-    # Build apt command with proxy unset if needed
     $envUnset = ''
     $proxyEnvVars = @('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
     if ($hasLocalhostProxy) {
         Write-StatusWarn 'localhost proxy detected. Temporarily disabling for apt...'
-        $unsetParts = $proxyEnvVars | ForEach-Object { "-u $_" }
-        $envUnset = "env $($unsetParts -join ' ')"
+        $envUnset = "env $($proxyEnvVars | ForEach-Object { "-u $_" } | Out-String) "
+        $envUnset = $envUnset.Trim()
     }
 
-    # Step 1: apt update
+    # ---- apt update (max 5 min) ----
     Write-StatusInfo 'Running apt update...'
-    $update = Invoke-WslCommand -Distro $Distro -Command "sudo $envUnset apt update" -TimeoutSeconds 180
+    $update = Invoke-WslCommand -Distro $Distro -Command "sudo $envUnset apt update" -TimeoutSeconds 300
     if ($update.ExitCode -ne 0) {
-        $errMsg = ($update.Stdout + "`n" + $update.Stderr) -replace "`n", '; '
-        Write-StatusFail "apt update failed: $errMsg"
+        if ($update.ExitCode -eq -1) {
+            Write-StatusWarn 'apt update timed out (>5 min). Skipping.'
+        } else {
+            Write-StatusFail "apt update failed: $(($update.Stdout + "`n" + $update.Stderr) -replace "`n", '; ')"
+        }
         return
     }
     Write-StatusOK 'apt update completed.'
 
-    # Step 2: apt install
+    # ---- apt install (max 5 min) ----
     $packages = $missing -join ' '
     Write-StatusInfo "Installing: $packages"
     $install = Invoke-WslCommand -Distro $Distro -Command "sudo $envUnset apt install -y $packages" -TimeoutSeconds 300
     if ($install.ExitCode -ne 0) {
-        $errMsg = ($install.Stdout + "`n" + $install.Stderr) -replace "`n", '; '
-        Write-StatusFail "apt install failed: $errMsg"
+        if ($install.ExitCode -eq -1) {
+            Write-StatusWarn 'apt install timed out (>5 min). Some packages may not be installed.'
+        } else {
+            Write-StatusFail "apt install failed: $(($install.Stdout + "`n" + $install.Stderr) -replace "`n", '; ')"
+        }
         return
     }
     Write-StatusOK 'Packages installed.'
 
-    # Re-check to update report
+    # ---- Re-check ----
     Write-Header 'Re-checking after fix...'
     $checkResult = Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir
-    Write-StatusOK "Fix complete. Summary: $($checkResult.Summary)"
+    Write-StatusOK "Fix complete. Summary: $($checkResult.Summary), Score: $($checkResult.Score)/100 ($($checkResult.ReadinessLevel))"
 }
 
 function Invoke-DevEnvReport {
@@ -770,16 +718,12 @@ function Invoke-DevEnvReport {
     Write-Header "DevEnvDoctor - Report generation"
     Write-StatusInfo "Output directory: $OutputDir"
 
-    # If existing report.json, regenerate both formats
     $existing = Join-Path $OutputDir 'report.json'
     if (Test-Path $existing) {
         Write-StatusInfo 'Reusing cached check data...'
         $data = Get-Content $existing -Raw | ConvertFrom-Json
-        if (-not $MdOnly) {
-            Write-StatusOK "JSON report already exists: $existing"
-        }
+        if (-not $MdOnly) { Write-StatusOK "JSON report already exists: $existing" }
         if (-not $JsonOnly) {
-            # Convert JSON camelCase props back to PascalCase for New-MarkdownReport
             $win = @{
                 PowerShell  = @{ Version = $data.windows.powershell.version; AtLeast7 = [int]($data.windows.powershell.version -split '\.')[0] -ge 7 }
                 IsAdmin     = [bool]$data.windows.powershell.admin
@@ -789,17 +733,11 @@ function Invoke-DevEnvReport {
                 Git         = $data.windows.git
                 Cmake       = $data.windows.cmake
             }
-            $wsl = @{
-                Distro        = $data.distro
-                Alive         = [bool]$data.wsl.alive
-                DistroVersion = $data.wsl.distroVersion
-                Tools         = $data.wsl.tools
-            }
+            $wsl = @{ Distro = $data.distro; Alive = [bool]$data.wsl.alive; DistroVersion = $data.wsl.distroVersion; Tools = $data.wsl.tools }
             New-MarkdownReport -WinChecks $win -WslChecks $wsl -Advice @($data.advice) -Summary $data.summary -OutputPath "$OutputDir\report.md"
             Write-StatusOK "Markdown report -> $OutputDir\report.md"
         }
     } else {
-        Write-StatusInfo 'No cached report found; running check first...'
         Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly
     }
 }
@@ -815,13 +753,8 @@ function Invoke-DevEnvPreset {
 
     Write-Header "DevEnvDoctor - CMakePresets generation"
     $summary = New-CMakePresets -Distro $Distro -ProjectRoot $ProjectRoot -OutputDir $OutputDir -Force:$Force
+    if (-not $summary) { Write-StatusFail 'CMakePresets.json generation failed.'; return }
 
-    if (-not $summary) {
-        Write-StatusFail 'CMakePresets.json generation failed.'
-        return
-    }
-
-    # Append preset info to report if exists
     $reportPath = Join-Path $OutputDir 'report.json'
     if (Test-Path $reportPath) {
         $report = Get-Content $reportPath -Raw | ConvertFrom-Json
@@ -830,5 +763,69 @@ function Invoke-DevEnvPreset {
     }
 }
 
+function Invoke-DevEnvDoctor {
+    [CmdletBinding()]
+    param(
+        [string]$Distro = 'Ubuntu',
+        [string]$OutputDir,
+        [switch]$Yes
+    )
+
+    Write-Header "DevEnvDoctor - Doctor Mode (one-click setup)"
+    Write-StatusInfo "Target WSL distro: $Distro"
+
+    # Step 1: Run check
+    Write-Header 'Step 1/4: Running diagnostics...'
+    $result = Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -MdOnly
+    Write-StatusInfo "Initial score: $($result.Score)/100 ($($result.ReadinessLevel))"
+
+    # Step 2: Check if fix is needed
+    if ($result.Score -lt 100) {
+        Write-Header 'Step 2/4: Optimizing environment...'
+
+        # Ask user confirmation (default yes, skip with -Yes)
+        Write-StatusWarn "Current score is $($result.Score)/100. Auto-fix recommended."
+        $proceed = $Yes
+        if (-not $proceed) {
+            $answer = Read-Host "Proceed with fix? [Y/n]"
+            $proceed = ($answer -eq '' -or $answer -eq 'y' -or $answer -eq 'Y')
+        }
+        if ($proceed) {
+            # Step 3: Run fix
+            Write-Header 'Step 3/4: Installing missing packages...'
+            Invoke-DevEnvFix -Distro $Distro -OutputDir $OutputDir
+        } else {
+            Write-StatusInfo 'Skipped fix. Run manually: .\scripts\devenv.ps1 fix'
+        }
+
+        # Step 4: Re-check
+        Write-Header 'Step 4/4: Final verification...'
+    } else {
+        Write-Header 'Step 2/4: Environment already optimal.'
+        Write-Header 'Step 3/4: No fix needed.'
+        Write-Header 'Step 4/4: Generating report...'
+    }
+
+    $final = Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir
+    $score = $final.Score
+    $level = $final.ReadinessLevel
+
+    # Final output
+    Write-Header "DevEnvDoctor Complete"
+    Write-StatusOK "Environment Score: $score/100"
+    Write-StatusInfo "Developer Readiness: $level"
+
+    $scoreColor = if ($score -ge 85) { 'Green' } elseif ($score -ge 60) { 'Yellow' } else { 'Red' }
+    Write-Host ''
+    Write-Host "  DevEnvDoctor — Environment Readiness" -ForegroundColor Magenta
+    Write-Host "  ───────────────────────────────────" -ForegroundColor Magenta
+    Write-Host "   Summary        $($final.Summary)" -ForegroundColor $scoreColor
+    Write-Host "   Score          $score/100" -ForegroundColor $scoreColor
+    Write-Host "   Readiness      $level" -ForegroundColor $scoreColor
+    Write-Host "   Reports        $OutputDir\report.json / .md" -ForegroundColor Cyan
+    Write-Host "  ───────────────────────────────────" -ForegroundColor Magenta
+    Write-Host ''
+}
+
 # Export public API
-Export-ModuleMember -Function Invoke-DevEnvCheck, Invoke-DevEnvFix, Invoke-DevEnvReport, Invoke-DevEnvPreset
+Export-ModuleMember -Function Invoke-DevEnvCheck, Invoke-DevEnvFix, Invoke-DevEnvReport, Invoke-DevEnvPreset, Invoke-DevEnvDoctor
