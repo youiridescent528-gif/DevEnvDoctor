@@ -578,9 +578,9 @@ function Invoke-DevEnvCheck {
         [string]$OutputDir,
         [switch]$JsonOnly,
         [switch]$MdOnly,
-        [switch]$Quiet
+        [Alias('Quiet')][switch]$QuietMode
     )
-    if ($Quiet) { $Script:Quiet = $true }
+    if ($QuietMode) { $Script:Quiet = $true }
 
     Write-Header "DevEnvDoctor - Environment Check"
     Write-StatusInfo "Target WSL distro: $Distro"
@@ -618,9 +618,9 @@ function Invoke-DevEnvFix {
     param(
         [string]$Distro = 'Ubuntu',
         [string]$OutputDir,
-        [switch]$Quiet
+        [Alias('Quiet')][switch]$QuietMode
     )
-    if ($Quiet) { $Script:Quiet = $true }
+    if ($QuietMode) { $Script:Quiet = $true }
 
     Write-Header "DevEnvDoctor - Fix mode"
     Write-StatusWarn "Fix mode will install missing packages in WSL ($Distro)"
@@ -776,9 +776,9 @@ function Invoke-DevEnvDoctor {
         [string]$OutputDir,
         [switch]$Yes,
         [switch]$NonInteractive,
-        [switch]$Quiet
+        [Alias('Quiet')][switch]$QuietMode
     )
-    if ($Quiet) { $Script:Quiet = $true }
+    if ($QuietMode) { $Script:Quiet = $true }
 
     Write-Header "DevEnvDoctor - Doctor Mode (one-click setup)"
     Write-StatusInfo "Target WSL distro: $Distro"
@@ -826,13 +826,14 @@ function Invoke-DevEnvDoctor {
 
     $scoreColor = if ($score -ge 85) { 'Green' } elseif ($score -ge 60) { 'Yellow' } else { 'Red' }
     Write-Host ''
-    Write-Host "  DevEnvDoctor — Environment Readiness" -ForegroundColor Magenta
-    Write-Host "  ───────────────────────────────────" -ForegroundColor Magenta
-    Write-Host "   Summary        $($final.Summary)" -ForegroundColor $scoreColor
-    Write-Host "   Score          $score/100" -ForegroundColor $scoreColor
-    Write-Host "   Readiness      $level" -ForegroundColor $scoreColor
-    Write-Host "   Reports        $OutputDir\report.json / .md" -ForegroundColor Cyan
-    Write-Host "  ───────────────────────────────────" -ForegroundColor Magenta
+    Write-Host "==============================================" -ForegroundColor Magenta
+    Write-Host "  DevEnvDoctor - Environment Readiness" -ForegroundColor Magenta
+    Write-Host "==============================================" -ForegroundColor Magenta
+    Write-Host "  Summary        $($final.Summary)" -ForegroundColor $scoreColor
+    Write-Host "  Score          $score/100" -ForegroundColor $scoreColor
+    Write-Host "  Readiness      $level" -ForegroundColor $scoreColor
+    Write-Host "  Reports        $OutputDir\report.json / .md" -ForegroundColor Cyan
+    Write-Host "==============================================" -ForegroundColor Magenta
     Write-Host ''
 
     return $final

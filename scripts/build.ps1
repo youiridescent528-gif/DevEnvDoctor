@@ -30,7 +30,7 @@ for ($i = 0; $i -lt $scriptLines.Count; $i++) {
     $line = $scriptLines[$i]
     if ($closeIdx -ge 0) { break }
 
-    if ($line -match '^\s*\[CmdletBinding') {
+    if ($line -match '^\s*\[CmdletBinding' -or ($line -match '^\s*param\s*\(' -and -not $inParam)) {
         $inParam = $true
     }
     if ($inParam) {
