@@ -1,286 +1,162 @@
 # DevEnvDoctor
 
-**DevEnvDoctor** is a PowerShell-based diagnostic tool for Windows developers using WSL (Windows Subsystem for Linux). It checks your Windows and WSL development environment, reports missing tools, detects proxy issues, and can automatically install missing packages.
+Windows + WSL 开发环境自动诊断与修复工具。一键检测 Windows 和 WSL 开发工具链完整性，自动安装缺失组件，生成环境评分报告。
 
-## Quick Start
+## 功能
+
+| 命令 | 说明 |
+|------|------|
+| `check` | 诊断 Windows 侧和 WSL 侧的开发环境，生成 JSON / Markdown 双格式报告 |
+| `fix` | 检查 WSL 中缺失的工具包，自动通过 `apt` 安装 |
+| `doctor` | 一键流程：check → fix → recheck → score |
+| `preset` | 根据 WSL 中检测到的工具链生成 `CMakePresets.json` |
+| `report` | 从上次检查的缓存数据重新生成报告 |
+
+## 安装方式
+
+### 方式一：直接使用 EXE（推荐）
+
+`dist/devenv.exe` 是独立可执行文件，无需安装 PowerShell 模块或依赖文件，拷贝到任意目录即可运行。
 
 ```powershell
-# One-click doctor mode (check + fix + score)
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+.\dist\devenv.exe check
+```
 
-# Or use the script directly:
-# Run diagnostics
+### 方式二：install.ps1 一键安装
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+该脚本会自动执行 doctor 模式（check → fix → recheck → score）。
+
+### 方式三：直接调用脚本
+
+```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 check
-
-# Install missing tools
-powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 fix
-
-# Generate CMakePresets.json
-powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 preset
 ```
 
-## Commands
+需要 PowerShell 5.1 或 7.0+，且脚本需在项目根目录下运行。
 
-| Command       | Description                                                    |
-|---------------|----------------------------------------------------------------|
-| `check`       | Run full diagnostics (Windows + WSL) and generate report       |
-| `fix`         | Diagnose + install missing WSL packages via `apt`              |
-| `report`      | Regenerate report from last check data, or run check if absent |
-| `preset`      | Generate `CMakePresets.json` based on detected WSL tools       |
-| `doctor`      | **One-click mode:** check → fix → re-check → score             |
+## 使用方法
 
-### Options
-
-| Parameter       | Type    | Default    | Description                              |
-|-----------------|---------|------------|------------------------------------------|
-| `-Distro`       | string  | `Ubuntu`   | Target WSL distribution name             |
-| `-OutputDir`    | string  | `reports/` | Directory for report output              |
-| `-JsonOnly`     | switch  | off        | Only produce `report.json`               |
-| `-MdOnly`       | switch  | off        | Only produce `report.md`                 |
-| `-NoColor`      | switch  | off        | Disable colored console output (CI-safe) |
-| `-Yes`          | switch  | off        | Auto-confirm prompts (for CI/automation) |
-
-### Examples
+### 默认参数运行诊断
 
 ```powershell
-# One-click doctor mode
-.\install.ps1
-
-# Doctor mode with auto-confirm (no prompt)
-.\install.ps1 -Yes
-
-# Basic check
-.\scripts\devenv.ps1 check
-
-# Specify distro and output dir
-.\scripts\devenv.ps1 check -Distro Ubuntu-22.04 -OutputDir ./my-reports
-
-# Fix missing tools in WSL
-.\scripts\devenv.ps1 fix -Distro Ubuntu
-
-# Generate CMakePresets.json
-.\scripts\devenv.ps1 preset -Distro Ubuntu
-
-# CI-friendly: JSON only, no colors
-.\scripts\devenv.ps1 check -JsonOnly -NoColor
+.\devenv.exe check
 ```
 
-## Diagnostics
-
-### Windows side
-- PowerShell version (7+ recommended)
-- Administrator privileges
-- WSL installation & version
-- Git for Windows
-- CMake for Windows
-
-### WSL side (inside target distro)
-- Distro availability and boot status
-- Ubuntu version
-- Development tools: g++, clang++, cmake, make, ninja, java, javac, python3
-- **Proxy detection** — detects `http_proxy`/`https_proxy` pointing to `localhost`/`127.0.0.1` (WSL NAT limitation)
-
-## Environment Score
-
-DevEnvDoctor calculates a **0–100 environment score** based on tool presence and configuration:
-
-| Category                | Max Points | Criteria                              |
-|-------------------------|------------|---------------------------------------|
-| WSL Running             | 25         | Distro alive and responsive           |
-| C++ Compiler            | 20         | g++ or clang++ present               |
-| Build Tools             | 20         | cmake (8), make (6), ninja (6)        |
-| Python 3                | 10         | python3 present                       |
-| Java                    | 10         | java (5) + javac (5)                  |
-| PowerShell 7+           | 10         | Running in PowerShell 7+              |
-| Git                     | 5          | Git for Windows installed             |
-
-### Developer Readiness Level
-
-| Score Range | Level       | Description                            |
-|-------------|-------------|----------------------------------------|
-| 85–100      | **Pro**     | Full development environment ready     |
-| 60–84       | **Ready**   | Core tools present, some gaps          |
-| 0–59        | **Beginner**| Missing critical components            |
-
-The score and readiness level appear in both JSON and Markdown reports, and in the doctor mode summary.
-
-## Doctor Mode (One-Click Setup)
-
-The `doctor` command combines check + fix + re-check into a single workflow:
-
-```
-doctor → check → fix? → install packages → re-check → score → report
-```
+### 指定 WSL 发行版
 
 ```powershell
-# Run doctor mode
-powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 doctor
-
-# Auto-confirm fix (skip prompt)
-powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 doctor -Yes
+.\devenv.exe check -Distro Ubuntu-22.04
 ```
 
-## Installer
-
-`install.ps1` provides a single-command entry point for new environments:
+### 自动修复缺失工具
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+.\devenv.exe fix
 ```
 
-This runs doctor mode with default settings — ideal for setting up a new machine.
+### 一键流程（推荐）
 
-## Fix mode
-
-The `fix` command:
-1. Runs `check` first to identify missing packages
-2. **Verifies sudo access** with `sudo -n true` — if password required, prints clear instructions and stops
-3. Detects localhost proxy configuration and **temporarily disables it** for `apt` commands
-4. Runs `sudo apt update` then `sudo apt install -y` for each missing package
-5. Re-runs `check` and updates report
-
-### If sudo requires a password
-
-```
-Sudo password required.
-
-Please run:
-  wsl -d Ubuntu
-  sudo -v
-
-Then rerun:
-  powershell -ExecutionPolicy Bypass -File .\scripts\devenv.ps1 fix
+```powershell
+.\devenv.exe doctor
 ```
 
-## Preset mode
+### 自动确认模式（跳过交互提示，适合 CI）
 
-Generates `CMakePresets.json` (version 6) with `cmakeMinimumRequired` 3.21.
-
-### Generator priority
-1. **Ninja** — if `ninja` is installed in WSL
-2. **Unix Makefiles** — fallback
-
-### Compiler priority
-1. **clang/clang++** — if `clang++` detected
-2. **gcc/g++** — fallback
-
-### Generated structure
-
-```json
-{
-  "version": 6,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 21
-  },
-  "configurePresets": [
-    {
-      "name": "debug",
-      "displayName": "Debug",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/out/build/debug",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
-      }
-    },
-    {
-      "name": "release",
-      "displayName": "Release",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/out/build/release",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "clang",
-        "CMAKE_CXX_COMPILER": "clang++"
-      }
-    }
-  ]
-}
+```powershell
+.\devenv.exe doctor -Yes
 ```
 
-If no compiler is detected, `preset` fails with a clear error and suggests running `fix` first.
+### 生成 CMakePresets.json
 
-## Output
+```powershell
+.\devenv.exe preset
+```
 
-After `check` or `fix`:
+### 仅输出 JSON 报告
+
+```powershell
+.\devenv.exe check -JsonOnly
+```
+
+### 无颜色输出（适合 CI 日志）
+
+```powershell
+.\devenv.exe check -NoColor
+```
+
+## 输出
+
+运行 `check` 或 `fix` 后：
 
 ```
 reports/
-  report.json          # Machine-readable JSON
-  report.md            # Human-readable Markdown
+  report.json       # 机器可读的 JSON 报告
+  report.md         # 人类可读的 Markdown 报告
 ```
 
-### report.json fields
+### 评分体系
 
-| Field                        | Description                            |
-|------------------------------|----------------------------------------|
-| `summary`                    | `OK` / `WARN` / `FAIL`                |
-| `score`                      | Environment score (0–100)              |
-| `readinessLevel`             | `Pro` / `Ready` / `Beginner`          |
-| `windows.powershell`         | PowerShell version + admin status      |
-| `windows.wsl`                | WSL version and distro list            |
-| `windows.git` / `windows.cmake` | Windows-side tool presence          |
-| `wsl.alive`                  | Whether the WSL distro is responsive   |
-| `wsl.tools`                  | Per-tool existence + version           |
-| `wsl.proxies`                | Detected proxy environment variables   |
-| `advice`                     | Deduplicated actionable suggestions    |
-| `cmakePresets`               | Present after `preset` command         |
+| 项目 | 满分 | 说明 |
+|------|------|------|
+| WSL 运行中 | 25 | 目标发行版存活且可响应 |
+| C++ 编译器 | 20 | g++ 或 clang++ 存在 |
+| 构建工具 | 20 | cmake(8) + make(6) + ninja(6) |
+| Python 3 | 10 | python3 存在 |
+| Java | 10 | java(5) + javac(5) |
+| PowerShell 7+ | 10 | 运行在 PowerShell 7.x 环境 |
+| Git | 5 | Windows 侧 Git 已安装 |
 
-### report.md sections
+### 开发者就绪等级
 
-- **Windows Environment** — PS version, admin, WSL, git, cmake
-- **WSL Environment** — distro status, version, all tools
-- **Proxy** — detected proxy variables (when present)
-- **Advice** — actionable, deduplicated recommendations
+| 分数范围 | 等级 | 说明 |
+|----------|------|------|
+| 85–100 | **Pro** | 开发环境完善 |
+| 60–84 | **Ready** | 核心工具具备，有少量缺失 |
+| 0–59 | **Beginner** | 关键组件缺失严重 |
 
-## Common Issues
-
-| Symptom                          | Solution                                               |
-|----------------------------------|--------------------------------------------------------|
-| `wsl: command not found`         | Run `wsl --install` as admin, then reboot              |
-| `The specified distro not found` | Run `wsl --install -d Ubuntu`                          |
-| `sudo: a password is required`   | In WSL: `sudo -v` to cache credentials, then retry     |
-| `apt update` hangs / slow        | Check proxy: `wsl -- echo "$http_proxy"`. Unset if bad |
-| `WSL NAT mode does not support localhost proxy` | Run fix which auto-disables proxy for apt    |
-| `apt update` fails                | Check WSL network: `wsl -- bash -c "ping google.com"` |
-| `Access denied` on script         | Use `-ExecutionPolicy Bypass` flag                     |
-| WSL version shows garbled text   | Unicode encoding issue in PS 5.1 — upgrade to PS 7     |
-
-## Requirements
-
-- Windows 10 2004+ / Windows 11
-- PowerShell 5.1+ (7.0+ recommended for best Unicode handling)
-- WSL 2 with a Linux distro (default: Ubuntu)
-- Linux distro must have `sudo` configured for the default user
-
-## Project Structure
+## 项目结构
 
 ```
 DevEnvDoctor/
-  install.ps1           # One-click installer (check + fix + score)
+  install.ps1              # 一键安装入口
+  dist/
+    devenv.exe             # 独立可执行文件
+    devenv_standalone.ps1  # 独立脚本（EXE 生成中间产物）
   scripts/
-    devenv.ps1        # Entry point
-    wsl_probe.sh      # WSL probe script (bash)
+    devenv.ps1             # 脚本入口
+    wsl_probe.sh           # WSL 探测脚本
+    build.ps1              # EXE 打包脚本
   src/
-    DevEnvDoctor.psm1 # PowerShell module
-    DevEnvDoctor.psd1 # Module manifest
+    DevEnvDoctor.psm1      # PowerShell 模块
+    DevEnvDoctor.psd1      # 模块清单
   tests/
-    DevEnvDoctor.Tests.ps1  # Pester unit tests
-  reports/            # Generated report output
-  README.md
-  LICENSE
+    DevEnvDoctor.Tests.ps1 # Pester 单元测试
+  reports/                 # 报告输出目录
+  docs/                    # 技术文档
+  LICENSE                  # MIT 许可
 ```
 
-## Technical Notes
+## 常见问题
 
-### UTF-8 Encoding
-All WSL interactions use `Execute-Process` with `StandardOutputEncoding = UTF8` and `StandardErrorEncoding = UTF8`, ensuring correct output in Chinese/Japanese Windows environments.
+| 问题 | 解决方案 |
+|------|----------|
+| `wsl: command not found` | 管理员身份运行 `wsl --install` 后重启 |
+| `The specified distro not found` | 运行 `wsl --install -d Ubuntu` |
+| `sudo: a password is required` | 在 WSL 中先执行 `sudo -v` 缓存凭据 |
+| `apt update` 挂起/缓慢 | 检查代理设置：`wsl -- echo "$http_proxy"` |
+| 脚本报 Access Denied | 使用 `-ExecutionPolicy Bypass` 参数 |
 
-### WSL Invocation
-Commands are passed to WSL via base64-encoded temp files to avoid quoting issues across PowerShell, cmd.exe, and bash. This method is robust against special characters in both Windows and Linux paths.
+## 运行要求
 
----
+- Windows 10 2004+ / Windows 11
+- PowerShell 5.1+（推荐 7.0+）
+- WSL 2 + Linux 发行版（默认 Ubuntu）
+- WSL 发行版需为默认用户配置 `sudo`
 
-*Built with DevEnvDoctor — because your dev environment shouldn't be a mystery.*
+## 许可
+
+MIT License

@@ -3,6 +3,7 @@
 
 #region ---- Script-scoped state ----
 $Script:NoColor = $false
+$Script:Quiet = $false
 #endregion
 
 #region ---- Color / output utilities ----
@@ -14,6 +15,7 @@ function Write-Status {
         [ValidateSet('OK', 'WARN', 'FAIL', 'INFO', 'HEADER')]
         [string]$Level = 'INFO'
     )
+    if ($Script:Quiet) { return }
     if ($Script:NoColor) {
         $prefix = switch ($Level) {
             'OK'     { '[OK]' }
@@ -575,8 +577,10 @@ function Invoke-DevEnvCheck {
         [string]$Distro = 'Ubuntu',
         [string]$OutputDir,
         [switch]$JsonOnly,
-        [switch]$MdOnly
+        [switch]$MdOnly,
+        [switch]$Quiet
     )
+    if ($Quiet) { $Script:Quiet = $true }
 
     Write-Header "DevEnvDoctor - Environment Check"
     Write-StatusInfo "Target WSL distro: $Distro"
@@ -613,8 +617,10 @@ function Invoke-DevEnvFix {
     [CmdletBinding()]
     param(
         [string]$Distro = 'Ubuntu',
-        [string]$OutputDir
+        [string]$OutputDir,
+        [switch]$Quiet
     )
+    if ($Quiet) { $Script:Quiet = $true }
 
     Write-Header "DevEnvDoctor - Fix mode"
     Write-StatusWarn "Fix mode will install missing packages in WSL ($Distro)"
@@ -768,8 +774,11 @@ function Invoke-DevEnvDoctor {
     param(
         [string]$Distro = 'Ubuntu',
         [string]$OutputDir,
-        [switch]$Yes
+        [switch]$Yes,
+        [switch]$NonInteractive,
+        [switch]$Quiet
     )
+    if ($Quiet) { $Script:Quiet = $true }
 
     Write-Header "DevEnvDoctor - Doctor Mode (one-click setup)"
     Write-StatusInfo "Target WSL distro: $Distro"
@@ -783,9 +792,9 @@ function Invoke-DevEnvDoctor {
     if ($result.Score -lt 100) {
         Write-Header 'Step 2/4: Optimizing environment...'
 
-        # Ask user confirmation (default yes, skip with -Yes)
+        # Auto-fix: skip prompt with -Yes or -NonInteractive
         Write-StatusWarn "Current score is $($result.Score)/100. Auto-fix recommended."
-        $proceed = $Yes
+        $proceed = $Yes -or $NonInteractive
         if (-not $proceed) {
             $answer = Read-Host "Proceed with fix? [Y/n]"
             $proceed = ($answer -eq '' -or $answer -eq 'y' -or $answer -eq 'Y')
@@ -825,6 +834,8 @@ function Invoke-DevEnvDoctor {
     Write-Host "   Reports        $OutputDir\report.json / .md" -ForegroundColor Cyan
     Write-Host "  ───────────────────────────────────" -ForegroundColor Magenta
     Write-Host ''
+
+    return $final
 }
 
 # Export public API

@@ -24,7 +24,13 @@ param(
     [switch]$NoColor,
 
     [Parameter()]
-    [switch]$Yes
+    [switch]$Yes,
+
+    [Parameter()]
+    [switch]$NonInteractive,
+
+    [Parameter()]
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,24 +52,28 @@ Import-Module $ModulePath -Force
 if (-not $OutputDir) { $OutputDir = $ReportsDir }
 if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
 
-# Apply NoColor
+# Apply NoColor / Quiet
 if ($NoColor) { $Script:NoColor = $true }
+if ($Quiet) { $Script:Quiet = $true }
 
 # Dispatch
+$exitCode = 0
 switch ($Command) {
     'check' {
-        Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly
+        Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly -Quiet:$Quiet
     }
     'fix' {
-        Invoke-DevEnvFix -Distro $Distro -OutputDir $OutputDir
+        Invoke-DevEnvFix -Distro $Distro -OutputDir $OutputDir -Quiet:$Quiet
     }
     'report' {
-        Invoke-DevEnvReport -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly
+        Invoke-DevEnvReport -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly -Quiet:$Quiet
     }
     'preset' {
-        Invoke-DevEnvPreset -Distro $Distro -ProjectRoot $ProjectRoot -OutputDir $OutputDir -Force
+        Invoke-DevEnvPreset -Distro $Distro -ProjectRoot $ProjectRoot -OutputDir $OutputDir -Force -Quiet:$Quiet
     }
     'doctor' {
-        Invoke-DevEnvDoctor -Distro $Distro -OutputDir $OutputDir -Yes:$Yes
+        $result = Invoke-DevEnvDoctor -Distro $Distro -OutputDir $OutputDir -Yes:$Yes -NonInteractive:$NonInteractive -Quiet:$Quiet
+        if ($result -and $result.Summary -eq 'OK') { $exitCode = 0 } else { $exitCode = 1 }
     }
 }
+exit $exitCode
