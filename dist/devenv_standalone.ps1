@@ -917,20 +917,28 @@ if ($QuietMode) { $Script:Quiet = $true }
 $exitCode = 0
 switch ($Command) {
     'check' {
-        Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly -Quiet:$QuietMode
+        $r = Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly -Quiet:$QuietMode
+        if ($r -and $r.Summary -eq 'FAIL') { $exitCode = 1 }
     }
     'fix' {
         Invoke-DevEnvFix -Distro $Distro -OutputDir $OutputDir -Quiet:$QuietMode
+        $r = Invoke-DevEnvCheck -Distro $Distro -OutputDir $OutputDir -JsonOnly:$true -MdOnly:$true -Quiet:$QuietMode
+        if ($r -and $r.Summary -eq 'FAIL') { $exitCode = 1 }
     }
     'report' {
         Invoke-DevEnvReport -Distro $Distro -OutputDir $OutputDir -JsonOnly:$JsonOnly -MdOnly:$MdOnly -Quiet:$QuietMode
+        $rp = Join-Path $OutputDir 'report.json'
+        if (Test-Path $rp) {
+            $d = Get-Content $rp -Raw | ConvertFrom-Json
+            if ($d.summary -eq 'FAIL') { $exitCode = 1 }
+        }
     }
     'preset' {
         Invoke-DevEnvPreset -Distro $Distro -ProjectRoot $ProjectRoot -OutputDir $OutputDir -Force -Quiet:$QuietMode
     }
     'doctor' {
         $result = Invoke-DevEnvDoctor -Distro $Distro -OutputDir $OutputDir -Yes:$Yes -NonInteractive:$NonInteractive -Quiet:$QuietMode
-        if ($result -and $result.Summary -eq 'OK') { $exitCode = 0 } else { $exitCode = 1 }
+        if ($result -and $result.Summary -eq 'FAIL') { $exitCode = 1 } else { $exitCode = 0 }
     }
     'help' {
         Write-Host @"
